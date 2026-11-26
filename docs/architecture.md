@@ -1,7 +1,7 @@
 # 架构
 
 保留 ESP-IDF 模板的 AppModule / AppManager / AppTask 生命周期。
-主入口只做组合，初始化顺序 Storage → Network → Probe → PC Monitor → Input → UI → Console → Local API，
+主入口只做组合，初始化顺序 Storage → Network → Probe → PC Monitor → Input → UI → BLE Management → Console → Local API，
 失败时反序清理。任务不能停止时保留模块及运行时存储，避免释放仍在使用的对象。
 
 ## 模式与边界
@@ -12,7 +12,7 @@
 | 模板方法/生命周期 | AppModule / AppManager | 初始化、回滚、失败保留 |
 | 状态机 | ButtonBank / Model / TCP | 有界、可重复验证的事件处理 |
 | 硬件适配器 | Oled / network / debug_probe | 核心不包含 ESP-IDF API |
-| 消息队列 | 按键 64 项、设置/凭据各 1 项 | 单一所有者、非阻塞提交 |
+| 消息队列 | 按键 64 项、共享 UI 请求与应答各 4 项、显示设置写入 4 项、蓝牙提交回执 1 项 | UI 串行应用，存储任务提交 NVS |
 | 快照 | 网络、DAP、UI 状态、Runtime 统计 | UI 和控制台不共享可变业务对象 |
 | 仓储 | NVS | 版本检查、提交、写入合并 |
 
@@ -28,12 +28,14 @@ NVS 初始化失败会报告错误，不自动擦除已有配置。
 | oled_ui | 4 | 8192 | 默认 5 ms，唯一 UI/屏幕/游戏/Piano PWM 所有者 |
 | network | 3 | 4096 | 25 ms，重连、凭据、SNTP |
 | httpd | 3 | 6656 | 本地网页、客户端配对、请求解析、UI 请求回执 |
+| ble_commands | 3 | 6144 | 解析已认证会话的业务请求，等待网络与存储任务结果 |
 | wifi_dap | 2 | 6144 | 2 ms 轮询，唯一 DAP/SWD 所有者 |
 | pc_monitor | 2 | 6144 | 25 ms 轮询 UDP 4443、限长解析、最新值快照及 ACK |
 | console | 2 | 4096 | 有限时 USB 读取，命令提交请求 |
-| settings | 1 | 3072 | 25 ms，750 ms 静默后保存 |
+| settings | 1 | 3072 | 合并 750 ms 内的按键和 HTTP 编辑，需要持久化回执的蓝牙写入立即提交 |
 
 ESP-IDF Wi-Fi 和系统任务采用 SDK 自己的优先级，应用不修改它们。
+NimBLE host 管理配对、广播及有界分片收发，独立于业务任务。接口、错误和任务完成语义见[蓝牙管理协议](ble-management.md)。
 C3 单核：SWD 不禁用全局中断或跨传输持有临界区，UI 可抢占 SWD。
 实际 GPIO 时钟可能停顿，需逻辑分析仪测量。
 

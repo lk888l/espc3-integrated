@@ -32,15 +32,22 @@ struct UiRequest
     uint8_t value = 0;
     PetAction action = PetAction::count;  // optional action immediately after selecting a style
     control::DisplayPatch display{};
+    bool confirm_save = false;  // settings requests can wait for NVS commit
     uint32_t id = 0;
     PetPack* pack = nullptr;  // ownership passes to UI on a successful enqueue
 };
 struct UiReply { uint32_t id = 0; bool ok = false; };
-enum class ApplyResult { applied, unavailable, busy, timeout };
+enum class ApplyResult { applied, unavailable, busy, timeout, storage_error };
+struct SettingsWrite
+{
+    Settings value;
+    uint32_t ticket = 0;  // zero for deferred writes from the UI
+};
+struct SettingsResult { uint32_t ticket; bool saved; };
 struct Runtime
 {
     Settings initial_settings{};
-    QueueHandle_t keys = nullptr, settings = nullptr;
+    QueueHandle_t keys = nullptr, settings = nullptr, settings_results = nullptr;
     QueueHandle_t ui_requests = nullptr, ui_replies = nullptr;
     SemaphoreHandle_t ui_sender = nullptr;
     uint32_t request_id = 0;  // serialized by ui_sender
@@ -87,5 +94,6 @@ std::unique_ptr<AppModule> create_pc_monitor();
 std::unique_ptr<AppModule> create_input(Runtime& runtime);
 std::unique_ptr<AppModule> create_ui(Runtime& runtime);
 std::unique_ptr<AppModule> create_console(Runtime& runtime);
+std::unique_ptr<AppModule> create_ble_management(Runtime& runtime);
 std::unique_ptr<AppModule> create_local_api(Runtime& runtime);
 }  // namespace c3::device

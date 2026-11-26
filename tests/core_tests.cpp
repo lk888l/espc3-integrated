@@ -187,6 +187,14 @@ void home_carousel_tests()
 }
 void model_tests()
 {
+    {
+        Model remote;
+        remote.set_settings({1, Motion::full, 4, Header::time});
+        assert(remote.take_effects() == 0 && remote.settings().brightness == 2);
+        remote.set_settings({1, Motion::reduced, 3, Header::date});
+        assert(remote.settings().header == Header::date && remote.settings().contrast() == 0xff);
+        assert(remote.settings().motion == Motion::reduced && remote.take_effects() == save_settings);
+    }
     Model model;
     model.tick(0);
     model.tick(600);

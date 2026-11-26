@@ -19,6 +19,7 @@
 #include "esp_wifi.h"
 #include "freertos/queue.h"
 #include "nvs.h"
+#include "provisioning.hpp"
 #include "sdkconfig.h"
 namespace c3::network
 {
@@ -27,6 +28,10 @@ namespace
 constexpr char tag[] = "network";
 portMUX_TYPE state_lock = portMUX_INITIALIZER_UNLOCKED;
 Telemetry state;
+JoinStatus ble_join;
+uint32_t next_job{};
+char associated_ssid[33]{};
+std::atomic<int> disconnect_reason{0};
 std::atomic<bool> want_enabled{true}, connected{false}, associated{false}, associating{false},
     got_ip{false}, lost_ip{false}, want_sync{false};
 std::atomic<int64_t> synchronized_at{-1};
@@ -37,7 +42,7 @@ struct Credentials
     char ssid[33]{}, password[64]{};
 };
 Credentials credentials;
-enum class ConfigMode { save, trial, reconnect };
+enum class ConfigMode { save, trial, reconnect, ble_trial };
 struct ConfigCommand { Credentials next; ConfigMode mode; int64_t apply_after; };
 std::atomic<bool> config_busy{false};
 QueueHandle_t commands_queue = nullptr;
@@ -60,8 +65,16 @@ void time_received(timeval*)
 }
 void event(void*, esp_event_base_t base, int32_t id, void* data)
 {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE)
+        detail::scan_event(static_cast<wifi_event_sta_scan_done_t*>(data)->status);
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED)
     {
+        const auto* link = static_cast<wifi_event_sta_connected_t*>(data);
+        update([&](Telemetry&) {
+            const auto len = std::min<size_t>(link->ssid_len, sizeof(associated_ssid) - 1);
+            std::memcpy(associated_ssid, link->ssid, len);
+            associated_ssid[len] = 0;
+        });
         ++association_epoch;
         associated = true;
         associating = false;
@@ -71,6 +84,7 @@ void event(void*, esp_event_base_t base, int32_t id, void* data)
     {
         if (base == WIFI_EVENT)
         {
+            disconnect_reason = static_cast<wifi_event_sta_disconnected_t*>(data)->reason;
             associated = false;
             associating = false;
         }
@@ -124,8 +138,24 @@ esp_err_t configure_station()
     std::memcpy(config.sta.ssid, credentials.ssid, std::strlen(credentials.ssid));
     std::memcpy(config.sta.password, credentials.password, std::strlen(credentials.password));
     config.sta.threshold.authmode = credentials.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     config.sta.pmf_cfg.capable = true;
     return esp_wifi_set_config(WIFI_IF_STA, &config);
+}
+const char* ble_failure(int reason)
+{
+    switch (reason)
+    {
+        case WIFI_REASON_AUTH_FAIL:
+        case WIFI_REASON_AUTH_EXPIRE:
+        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+        case WIFI_REASON_HANDSHAKE_TIMEOUT: return "auth_failed";
+        case WIFI_REASON_NO_AP_FOUND:
+        case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD: return "ap_not_found";
+        case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+        case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD: return "unsupported_security";
+        default: return "disconnected";
+    }
 }
 class Worker final : public AppTask
 {
@@ -141,6 +171,7 @@ class Worker final : public AppTask
     int64_t trial_until = 0;
     uint32_t prior_association = 0;
     bool config_dirty = false;
+    bool ble_trial = false, ble_connect_started = false;
     esp_err_t reconfigure()
     {
         if (enabled) esp_wifi_disconnect();
@@ -158,7 +189,7 @@ class Worker final : public AppTask
         config_dirty = result != ESP_OK;
         return result;
     }
-    void finish_trial(ProvisionState result)
+    void finish_trial(ProvisionState result, const char* cause = "wifi_error")
     {
         if (result != ProvisionState::saved)
         {
@@ -171,7 +202,14 @@ class Worker final : public AppTask
         update([&](Telemetry& s) {
             s.provisioning = result;
             s.station_configured = credentials.ssid[0] != 0;
+            if (ble_trial)
+            {
+                const bool saved = result == ProvisionState::saved;
+                ble_join.state = saved ? JoinState::succeeded : JoinState::failed;
+                ble_join.error = saved ? "" : result == ProvisionState::storage_error ? "storage_error" : cause;
+            }
         });
+        ble_trial = ble_connect_started = false;
         config_busy = false;
     }
     void apply(const ConfigCommand& cmd)
@@ -197,10 +235,13 @@ class Worker final : public AppTask
         }
         previous = credentials;
         prior_association = association_epoch.load();
-        trial_until = esp_timer_get_time() + 45000000;
+        ble_trial = cmd.mode == ConfigMode::ble_trial;
+        ble_connect_started = false;
+        trial_until = esp_timer_get_time() + (ble_trial ? 35000000 : 45000000);
         if (cmd.mode != ConfigMode::reconnect) credentials = cmd.next;
         const auto configured = reconfigure();
-        if (configured != ESP_OK || !enabled) finish_trial(ProvisionState::failed);
+        if (configured != ESP_OK || !enabled)
+            finish_trial(ProvisionState::failed, enabled ? "wifi_error" : "wifi_disabled");
     }
     void start_radio()
     {
@@ -226,10 +267,11 @@ class Worker final : public AppTask
     }
     void stop_radio()
     {
+        detail::cancel_scan();
         const auto result = esp_wifi_stop();
         if (result != ESP_OK) ESP_LOGW(tag, "Wi-Fi stop: %s", esp_err_to_name(result));
         enabled = false;
-        if (trial_until) finish_trial(ProvisionState::failed);
+        if (trial_until) finish_trial(ProvisionState::failed, "wifi_disabled");
         pairing::revoke_all();
         connected = associated = associating = false;
         retry_at = association_until = dhcp_until = 0;
@@ -254,6 +296,7 @@ class Worker final : public AppTask
             }
             ConfigCommand next;
             if (xQueuePeek(commands_queue, &next, 0) == pdTRUE &&
+                (next.mode != ConfigMode::ble_trial || enabled || !want_enabled) &&
                 (!enabled || esp_timer_get_time() >= next.apply_after) &&
                 xQueueReceive(commands_queue, &next, 0) == pdTRUE)
                 apply(next);
@@ -273,11 +316,14 @@ class Worker final : public AppTask
             }
             if (lost_ip.exchange(false) && !connected)
             {
+                const int reason = disconnect_reason.exchange(0);
+                if (ble_trial && ble_connect_started && reason && reason != WIFI_REASON_ASSOC_LEAVE)
+                    finish_trial(ProvisionState::failed, ble_failure(reason));
                 retry_at = esp_timer_get_time() + int64_t(retry_ms) * 1000;
                 retry_ms = std::min<uint32_t>(retry_ms * 2, 60000);
             }
             const int64_t now = esp_timer_get_time();
-            if (trial_until && now >= trial_until) finish_trial(ProvisionState::failed);
+            if (trial_until && now >= trial_until) finish_trial(ProvisionState::failed, "timeout");
             if (associated && !connected && !dhcp_until) dhcp_until = now + 30000000;
             if (!associated || connected) dhcp_until = 0;
             if (connected) association_until = 0;
@@ -293,11 +339,20 @@ class Worker final : public AppTask
             if (enabled && credentials.ssid[0] && !connected && !associated && !associating &&
                 retry_at && now >= retry_at)
             {
+                detail::preempt_active_scan();
                 // Set before calling the driver: an event may preempt this task.
                 associating = true;
                 auto result = config_dirty ? configure_station() : ESP_OK;
                 config_dirty = result != ESP_OK;
-                if (!config_dirty) result = esp_wifi_connect();
+                if (!config_dirty)
+                {
+                    if (ble_trial)
+                    {
+                        disconnect_reason = 0;
+                        ble_connect_started = true;
+                    }
+                    result = esp_wifi_connect();
+                }
                 retry_at = now + int64_t(retry_ms) * 1000;
                 if (result == ESP_OK)
                     association_until = now + 15000000;
@@ -309,6 +364,7 @@ class Worker final : public AppTask
                         ESP_LOGW(tag, "station connect: %s", esp_err_to_name(result));
                 }
             }
+            detail::service_scan(enabled, !connected && (associated || associating));
             if (connected && now - rssi_at >= 1000000)
             {
                 wifi_ap_record_t record{};
@@ -441,13 +497,21 @@ esp_err_t initialize()
     got_ip = false;
     lost_ip = false;
     config_busy = false;
-    if (!worker.start()) return ESP_ERR_NO_MEM;
+    next_job = esp_random();
+    update([](Telemetry&) { ble_join = {}; associated_ssid[0] = 0; });
+    detail::open_provisioning();
+    if (!worker.start())
+    {
+        detail::close_provisioning();
+        return ESP_ERR_NO_MEM;
+    }
     initialized = true;
     ESP_LOGI(tag, "AP SSID: %s; password is shown on the Network page", ssid);
     return ESP_OK;
 }
 bool deinitialize()
 {
+    detail::close_provisioning();
     if (!worker.stop()) return false;
     if (sntp_initialized)
     {
@@ -501,27 +565,43 @@ bool radio_running()
     portEXIT_CRITICAL(&state_lock);
     return enabled;
 }
-static SubmitResult submit(const char* ssid, const char* password, ConfigMode mode)
+bool detail::reserve_radio() { return !config_busy.exchange(true); }
+void detail::release_radio() { config_busy = false; }
+
+static SubmitResult submit(const char* ssid, const char* password, ConfigMode mode,
+                           uint32_t* job = nullptr)
 {
     const bool reuse = mode == ConfigMode::reconnect;
     const bool trial = mode != ConfigMode::save;
     if (!reuse && !valid_credentials(ssid, password)) return SubmitResult::invalid;
-    if (!commands_queue || config_busy.exchange(true)) return SubmitResult::busy;
+    if (!commands_queue || !detail::reserve_radio()) return SubmitResult::busy;
     if (reuse && !snapshot().station_configured)
     {
         config_busy = false;
         return SubmitResult::unconfigured;
     }
     // Give the paired client time to receive its 202 on the current STA link.
-    ConfigCommand cmd{{}, mode, esp_timer_get_time() + (trial ? 500000 : 0)};
+    ConfigCommand cmd{{}, mode, esp_timer_get_time() + (trial && !job ? 500000 : 0)};
     if (!reuse)
     {
         std::strcpy(cmd.next.ssid, ssid);
         std::strcpy(cmd.next.password, password);
     }
-    if (trial) update([](Telemetry& s) { s.provisioning = ProvisionState::trying; });
+    update([&](Telemetry& s) {
+        ble_join = {};
+        if (job)
+        {
+            if (++next_job == 0) ++next_job;
+            *job = ble_join.id = next_job;
+            ble_join.state = JoinState::connecting;
+            std::strcpy(ble_join.ssid, ssid);
+            want_enabled = true;
+        }
+        if (trial) s.provisioning = ProvisionState::trying;
+    });
     if (xQueueSend(commands_queue, &cmd, 0) == pdTRUE) return SubmitResult::queued;
-    if (trial) update([](Telemetry& s) { s.provisioning = ProvisionState::failed; });
+    if (trial) update([](Telemetry& s) { s.provisioning = ProvisionState::failed; ble_join = {}; });
+    if (job) *job = 0;
     config_busy = false;
     return SubmitResult::busy;
 }
@@ -536,6 +616,32 @@ SubmitResult try_credentials(const char* ssid, const char* password)
 SubmitResult reconnect()
 {
     return submit(nullptr, nullptr, ConfigMode::reconnect);
+}
+esp_err_t begin_join(const char* ssid, const char* password, uint32_t& id)
+{
+    id = 0;
+    if (!utf8_ssid(ssid)) return ESP_ERR_INVALID_ARG;
+    const auto result = submit(ssid, password, ConfigMode::ble_trial, &id);
+    if (result == SubmitResult::queued) return ESP_OK;
+    return result == SubmitResult::invalid ? ESP_ERR_INVALID_ARG : ESP_ERR_INVALID_STATE;
+}
+JoinStatus join_status()
+{
+    portENTER_CRITICAL(&state_lock);
+    const auto result = ble_join;
+    portEXIT_CRITICAL(&state_lock);
+    return result;
+}
+StationStatus station_status()
+{
+    StationStatus result;
+    portENTER_CRITICAL(&state_lock);
+    result.enabled = state.wifi_enabled;
+    result.connected = state.station_connected;
+    if (result.connected && utf8_ssid(associated_ssid)) std::strcpy(result.ssid, associated_ssid);
+    std::strcpy(result.ip, state.sta_ip);
+    portEXIT_CRITICAL(&state_lock);
+    return result;
 }
 void sync_time() { want_sync = true; }
 Telemetry snapshot()

@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "app_task.hpp"
+#include "c3/ble_transport.hpp"
 #include "c3/board.hpp"
 #include "c3/device_app.hpp"
 #include "c3/network.hpp"
@@ -24,6 +25,26 @@ Runtime* runtime = nullptr;
 int pet_console_command(int argc, char** argv)
 {
     return runtime ? pet_command(*runtime, argc, argv) : 1;
+}
+int pairing_command(int argc, char** argv)
+{
+    if (argc == 2 && std::strcmp(argv[1], "forget") == 0)
+    {
+        if (ble::forget_peers())
+        {
+            std::printf("Bluetooth bonds cleared\n");
+            return 0;
+        }
+        std::printf("Could not clear bonds. Disconnect Bluetooth clients and retry.\n");
+        return 1;
+    }
+    if (argc != 1) return 1;
+    uint32_t passkey;
+    if (ble::pairing_code(passkey))
+        std::printf("Pairing PIN: %06u\n", unsigned(passkey));
+    else
+        std::printf("No pairing in progress\n");
+    return 0;
 }
 int status_command(int, char**)
 {
@@ -279,7 +300,14 @@ class ConsoleModule final : public AppModule
         engine_ = true;
         runtime = &runtime_;
         if (esp_console_register_help_command() != ESP_OK) return false;
-        const esp_console_cmd_t commands[] = {{.command = "pet",
+        const esp_console_cmd_t commands[] = {{.command = "pairing",
+                                               .help = "Read the active PIN, or forget all Bluetooth peers",
+                                               .hint = "[forget]",
+                                               .func = pairing_command,
+                                               .argtable = nullptr,
+                                               .func_w_context = nullptr,
+                                               .context = nullptr},
+                                              {.command = "pet",
                                                .help = "Full-screen desktop pet and custom animation upload",
                                                .hint = "status|open STYLE|action NAME|close|begin SIZE CRC|chunk OFFSET HEX|commit|abort",
                                                .func = pet_console_command,

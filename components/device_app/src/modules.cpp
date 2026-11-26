@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <new>
 
 #include "app_task.hpp"
+#include "c3/ble_transport.hpp"
 #include "c3/board.hpp"
 #include "c3/device_app.hpp"
 #include "c3/network.hpp"
@@ -87,19 +89,27 @@ class StorageTask final : public AppTask
         else
             pending_ = false;
     }
+    void accept(const SettingsWrite& write)
+    {
+        if (!write.value.valid()) return;
+        latest_ = write.value;
+        pending_ = true;
+        changed_ = now_ms();
+        if (write.ticket)
+        {
+            flush();
+            const SettingsResult result{write.ticket, !pending_};
+            xQueueOverwrite(runtime_.settings_results, &result);
+        }
+    }
     void main() override
     {
         saved_pet_style_ = runtime_.pet_style.load();
         while (!should_exit())
         {
-            Settings next;
-            if (xQueueReceive(runtime_.settings, &next, pdMS_TO_TICKS(25)) == pdTRUE &&
-                next.valid())
-            {
-                latest_ = next;
-                pending_ = true;
-                changed_ = now_ms();
-            }
+            SettingsWrite next;
+            if (xQueueReceive(runtime_.settings, &next, pdMS_TO_TICKS(25)) == pdTRUE)
+                accept(next);
             if (pending_ && now_ms() - changed_ >= 750) flush();
             const auto style = runtime_.pet_style.load();
             if (style != saved_pet_style_)
@@ -110,12 +120,8 @@ class StorageTask final : public AppTask
             }
             if (pet_pending_ && now_ms() - pet_changed_ >= 750) save_pet_style();
         }
-        Settings next;
-        if (xQueueReceive(runtime_.settings, &next, 0) == pdTRUE && next.valid())
-        {
-            latest_ = next;
-            pending_ = true;
-        }
+        SettingsWrite next;
+        while (xQueueReceive(runtime_.settings, &next, 0) == pdTRUE) accept(next);
         flush();
         save_pet_style();
     }
@@ -137,8 +143,10 @@ class StorageModule final : public AppModule
             ESP_LOGE(tag, "NVS initialization failed: %s", esp_err_to_name(result));
             return false;
         }
-        runtime_.settings = xQueueCreate(1, sizeof(Settings));
-        if (!runtime_.settings) return false;
+        runtime_.settings = xQueueCreate(4, sizeof(SettingsWrite));
+        runtime_.settings_results = xQueueCreate(1, sizeof(SettingsResult));
+        if (!runtime_.settings || !runtime_.settings_results)
+            return false;
         nvs_handle_t handle;
         if (nvs_open("display", NVS_READONLY, &handle) == ESP_OK)
         {
@@ -175,10 +183,10 @@ class StorageModule final : public AppModule
     bool on_deinitialize() override
     {
         if (!task_.stop()) return false;
-        if (runtime_.settings)
+        for (auto* queue : {&runtime_.settings, &runtime_.settings_results})
         {
-            vQueueDelete(runtime_.settings);
-            runtime_.settings = nullptr;
+            if (*queue) vQueueDelete(*queue);
+            *queue = nullptr;
         }
         return true;
     }
@@ -298,7 +306,8 @@ class UiTask final : public AppTask
     Oled& oled_;
     PianoAudio& audio_;
     Frame frame_{};
-    void effects(Model& model)
+    bool settings_dirty_ = false;
+    bool effects(Model& model, uint32_t save_ticket = 0)
     {
         const auto flags = model.take_effects();
         if (flags & stop_probe) dap::enable(false);
@@ -322,12 +331,13 @@ class UiTask final : public AppTask
             dap::set_clock_limit(model.probe_clock());
             dap::enable(true);
         }
-        if (flags & save_settings)
+        if ((flags & save_settings) || save_ticket) settings_dirty_ = true;
+        if (settings_dirty_)
         {
-            const auto settings = model.settings();
-            if (xQueueOverwrite(runtime_.settings, &settings) != pdTRUE)
-                ESP_LOGE(tag, "settings mailbox unavailable");
+            const SettingsWrite write{model.settings(), save_ticket};
+            settings_dirty_ = xQueueSend(runtime_.settings, &write, 0) != pdTRUE;
         }
+        return !settings_dirty_;
     }
     void main() override
     {
@@ -382,8 +392,14 @@ class UiTask final : public AppTask
                         if (patch.motion >= 0) next.motion = Motion(patch.motion);
                         if (patch.brightness >= 0) next.brightness = uint8_t(patch.brightness);
                         if (patch.header >= 0) next.header = Header(patch.header);
-                        ok = next.valid();
-                        if (ok) model.set_settings(next);
+                        ok = next.valid() && (!request.confirm_save || uxQueueSpacesAvailable(runtime_.settings));
+                        if (ok)
+                        {
+                            model.set_settings(next);
+                            // The UI is the only writer. Enqueue this exact snapshot before
+                            // processing subsequent HTTP requests or physical key events.
+                            if (request.confirm_save) ok = effects(model, request.id);
+                        }
                         break;
                     }
                 }
@@ -435,7 +451,20 @@ class UiTask final : public AppTask
             telemetry.swd_clk = CONFIG_C3_SWD_CLK;
             telemetry.swd_io = CONFIG_C3_SWD_IO;
             telemetry.swd_reset = CONFIG_C3_SWD_RESET;
-            render(frame_, model, telemetry, now);
+            uint32_t pin = 0;
+            const bool pairing_on_screen = ble::pairing_code(pin);
+            if (pairing_on_screen)
+            {
+                Canvas canvas(frame_);
+                canvas.clear();
+                canvas.text(7, 5, "BLUETOOTH PAIRING");
+                char digits[7];
+                std::snprintf(digits, sizeof(digits), "%06u", unsigned(pin % 1000000));
+                canvas.text(28, 23, digits, false, 2);
+                canvas.text(13, 50, "ENTER ON PHONE");
+            }
+            else
+                render(frame_, model, telemetry, now);
             if (broken && int32_t(now - recover_at) >= 0)
             {
                 broken = oled_.recover(model.settings().contrast()) != ESP_OK;
@@ -465,7 +494,7 @@ class UiTask final : public AppTask
                                  model.pet().style(), uint8_t(model.pet().action()),
                                  model.pet().sequence(),
                                  uint32_t(runtime_.pet_pack ? runtime_.pet_pack->size() : 0)},
-                                model.view() == View::pet && !broken ? &frame_ : nullptr);
+                                model.view() == View::pet && !broken && !pairing_on_screen ? &frame_ : nullptr);
             runtime_.pet_style = model.pet().style();
             for (unsigned i = 0; i < reply_count; ++i)
                 xQueueSend(runtime_.ui_replies, &replies[i], 0);
@@ -474,6 +503,12 @@ class UiTask final : public AppTask
             runtime_.display_errors = oled_.errors;
             runtime_.frame_us = oled_.last_us;
             pace(next, pdMS_TO_TICKS(CONFIG_C3_UI_PERIOD_MS));
+        }
+        if (settings_dirty_)
+        {
+            // Storage outlives the UI during reverse-order shutdown.
+            const SettingsWrite write{model.settings(), 0};
+            xQueueSend(runtime_.settings, &write, portMAX_DELAY);
         }
         dap::enable(false);
         audio_.stop();
