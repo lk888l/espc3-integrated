@@ -24,7 +24,7 @@ idf.py -B build/gamebox-ble menuconfig
 idf.py -B build/gamebox-ble build
 ```
 
-生成的配置应包含 `CONFIG_BT_ENABLED=y`、`CONFIG_BT_NIMBLE_ENABLED=y`、`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1`、`CONFIG_BT_NIMBLE_NVS_PERSIST=y`、`CONFIG_BT_NIMBLE_SM_SC_ONLY=1`、`CONFIG_BT_NIMBLE_SM_LVL=4` 和 `CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y`，并关闭 Legacy Pairing 和 SC 调试密钥。核对本板配置后，在同一终端运行 `idf.py -B build/gamebox-ble -p COMx flash monitor`，把 `COMx` 换为实际串口。工程沿用原 NVS 分区，常规升级使用 `flash` 即可。[项目配置默认值](../sdkconfig.defaults) · [现有接线及 Docker 构建流程](../README.md)
+生成的配置应包含 `CONFIG_BT_ENABLED=y`、`CONFIG_BT_NIMBLE_ENABLED=y`、`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1`、`CONFIG_BT_NIMBLE_NVS_PERSIST=y`、`CONFIG_BT_NIMBLE_SM_SC_ONLY=1`、`CONFIG_BT_NIMBLE_SM_LVL=4` 和 `CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y`，并关闭 Legacy Pairing 和 SC 调试密钥。当前固件使用带签名的应用和双 OTA 分区。构建后先签名，再按设备当前分区布局选择 USB 迁移或 Wi-Fi 安装。迁移沿用 NVS 地址，保留配对记录。[签名和迁移命令](ota.md) · [项目配置默认值](../sdkconfig.defaults)
 
 ## GATT 与分帧 v1
 
@@ -52,6 +52,13 @@ idf.py -B build/gamebox-ble build
 | `wifi.scan` | 无 | `networks` 数组，每项含 `ssid`、`rssi`（dBm）与 `security` |
 | `wifi.join` | `ssid`、`password` 字符串 | `job`，本次启动期间的非零任务 ID |
 | `wifi.status` | 无 | 最近配网任务的 `job`、`state`、`reason`、`ssid`，当前 IP 和 `station` 快照 |
+| `ota.open` | 无 | 开启 Wi-Fi 和维护窗口，返回六位字符串 `code`、`ap_ip`、`sta_ip` 和 `expires_in` 秒 |
+| `ota.close` | 无 | 空对象，关闭维护窗口 |
+| `ota.status` | 无 | 固件版本、槽位、检查结果、作业状态和字节进度 |
+| `ota.check` | 无 | `job`，后台开始从设备配置的 HTTPS 源检查版本 |
+| `ota.install` | 无 | `job`，安装上次检查后处于 `available` 的版本 |
+
+打开维护窗口后，手机可将升级码用于掌机的 HTTP 上传接口，保留六位中的前导零。升级作业允许手机断开 BLE 后继续。重启后重新通过 BLE 读取 `ota.status`，核对原作业编号、目标版本和 `confirmed` 状态。未配置发布源时在线操作返回 `https_unconfigured`，已有作业返回 `busy`，缺少可安装版本返回 `no_update`。[HTTP 协议和状态字段](ota.md)
 
 **显示设置**　`brightness` 为 0～3，从暗到亮。`motion` 为 0 关闭、1 减弱、2 完整。`header` 为 0 时间、1 日期、2 桌宠、3 标题。UI 任务先应用设置，存储任务随即执行 NVS 提交。`settings.set` 收到本次提交成功的确认后才回复成功。本地按键编辑仍使用 750 ms 合并写入。`storage_error` 或 `timeout` 时屏幕上可能已经显示新值，`settings.get` 读取当前 UI 值。需要确认持久化时可以再保存并等待成功回执。
 

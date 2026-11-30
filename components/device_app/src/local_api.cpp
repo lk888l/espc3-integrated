@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
+#include "ota_http.hpp"
 
 namespace c3::device
 {
@@ -111,7 +112,7 @@ esp_err_t info(httpd_req_t* req)
     char body[180];
     std::snprintf(body, sizeof(body),
         "{\"v\":1,\"id\":\"%s\",\"model\":\"ESP32-C3 GameBox\",\"auth\":\"pair-code\","
-        "\"capabilities\":[\"pet\",\"pet.frame\",\"display\",\"wifi.configure\"]}", net.ap_ssid);
+        "\"capabilities\":[\"pet\",\"pet.frame\",\"display\",\"wifi.configure\",\"ota\"]}", net.ap_ssid);
     return json(req, body);
 }
 esp_err_t pair(httpd_req_t* req)
@@ -225,6 +226,7 @@ class LocalApi final : public AppModule
             if (!start_http()) ESP_LOGW(tag, "HTTP start failed; retrying");
         }
         if (!server_) return;
+        runtime_.passed_boot_check(Runtime::http_check);
         if (discovery_ < 0 && now >= udp_retry_)
         {
             udp_retry_ = now + 1000000;
@@ -250,6 +252,7 @@ class LocalApi final : public AppModule
     {
         if (discovery_ >= 0) { close(discovery_); discovery_ = -1; }
         if (server_ && httpd_stop(server_) != ESP_OK) return false;
+        if (server_) ota_http_stopped();
         server_ = nullptr;
         return true;
     }
@@ -273,6 +276,13 @@ class LocalApi final : public AppModule
         config.max_req_hdr_len = 2048;
         const httpd_uri_t routes[] = {
             {"/", HTTP_GET, asset, nullptr},
+            {"/ota", HTTP_GET, asset, nullptr},
+            {"/api/v1/ota/status", HTTP_GET, ota_http_request, nullptr},
+            {"/api/v1/ota/session", HTTP_POST, ota_http_request, nullptr},
+            {"/api/v1/ota/begin", HTTP_POST, ota_http_request, nullptr},
+            {"/api/v1/ota/chunk", HTTP_POST, ota_http_request, nullptr},
+            {"/api/v1/ota/finish", HTTP_POST, ota_http_request, nullptr},
+            {"/api/v1/ota/cancel", HTTP_POST, ota_http_request, nullptr},
             {"/api/v1/info", HTTP_GET, info, nullptr},
             {"/api/v1/session", HTTP_POST, pair, nullptr},
             {"/api/v1/session", HTTP_DELETE, control_request, &runtime_},

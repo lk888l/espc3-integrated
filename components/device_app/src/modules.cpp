@@ -8,6 +8,8 @@
 #include "c3/board.hpp"
 #include "c3/device_app.hpp"
 #include "c3/network.hpp"
+#include "c3/ota.hpp"
+#include "c3/ota_window.hpp"
 #include "c3/pairing.hpp"
 #include "c3/oled.hpp"
 #include "c3/probe.hpp"
@@ -119,6 +121,7 @@ class StorageTask final : public AppTask
                 pet_changed_ = now_ms();
             }
             if (pet_pending_ && now_ms() - pet_changed_ >= 750) save_pet_style();
+            runtime_.passed_boot_check(Runtime::storage_check);
         }
         SettingsWrite next;
         while (xQueueReceive(runtime_.settings, &next, 0) == pdTRUE) accept(next);
@@ -209,6 +212,20 @@ class ProbeModule final : public AppModule
     bool on_initialize() override { return dap::initialize() == ESP_OK; }
     bool on_deinitialize() override { return dap::deinitialize(); }
 };
+class OtaModule final : public AppModule
+{
+   public:
+    std::string_view name() const override { return "ota"; }
+
+   private:
+    bool on_initialize() override { return ota::initialize(); }
+    bool on_deinitialize() override
+    {
+        ota_window::close();
+        ota::deinitialize();
+        return true;
+    }
+};
 class PcMonitorModule final : public AppModule
 {
    public:
@@ -242,6 +259,7 @@ class InputTask final : public AppTask
                                               ? tetris_double_click_ms : 0;
             const auto count = bank.sample(pressed, now_ms(), events, enter_window);
             runtime_.stable_keys = bank.stable_mask();
+            runtime_.passed_boot_check(Runtime::input_check);
             runtime_.key_events.fetch_add(count);
             for (unsigned i = 0; i < count; ++i)
             {
@@ -318,12 +336,21 @@ class UiTask final : public AppTask
             {
                 dap::enable(false);
                 model.probe_stopped();
+                ota_window::close();
             }
             network::set_enabled(enabled);
         }
         if (flags & sync_time) network::sync_time();
         if ((flags & pair_client) && network::enabled_requested()) pairing::open();
         if (flags & revoke_clients) pairing::revoke_all();
+        if (flags & toggle_ota_window)
+        {
+            if (ota_window::current().ok) ota_window::close();
+            else ota_window::open();
+        }
+        uint32_t job;
+        if (flags & check_ota) ota::check_https(job);
+        if (flags & install_ota) ota::start_https(job);
         if (flags & set_probe_clock) dap::set_clock_limit(model.probe_clock());
         if (flags & start_probe)
         {
@@ -425,6 +452,21 @@ class UiTask final : public AppTask
                 telemetry = network::snapshot();
                 telemetry.pairing_code = pairing::visible_code();
                 telemetry.pc = pc::snapshot();
+                if (model.view() == View::firmware_update || model.view() == View::about)
+                {
+                    const auto ticket = ota_window::current();
+                    const auto status = ota::status();
+                    auto& update = telemetry.ota;
+                    std::snprintf(update.code, sizeof(update.code), "%s", ticket.code);
+                    std::snprintf(update.state, sizeof(update.state), "%s", status.state);
+                    std::snprintf(update.error, sizeof(update.error), "%s", status.error);
+                    std::snprintf(update.running, sizeof(update.running), "%s", status.running);
+                    std::snprintf(update.available, sizeof(update.available), "%s", status.available_version);
+                    update.seconds = ticket.remaining_seconds;
+                    update.percent = status.size ? uint32_t(uint64_t(status.received) * 100 / status.size) : 0;
+                    update.configured = status.https_configured;
+                    update.busy = status.busy;
+                }
                 network_at = now;
             }
             telemetry.free_heap = esp_get_free_heap_size();
@@ -481,7 +523,10 @@ class UiTask final : public AppTask
                     recover_at = now + backoff;
                 }
                 else
+                {
                     backoff = 100;
+                    runtime_.passed_boot_check(Runtime::ui_check);
+                }
             }
             runtime_.publish_ui({model.view(), model.selected(model.view()), model.settings(),
                                  model.motion().active(), model.event_count(), model.stopwatch_ms(),
@@ -562,6 +607,7 @@ class UiModule final : public AppModule
 }  // namespace
 std::unique_ptr<AppModule> create_storage(Runtime& r) { return std::make_unique<StorageModule>(r); }
 std::unique_ptr<AppModule> create_network() { return std::make_unique<NetworkModule>(); }
+std::unique_ptr<AppModule> create_ota() { return std::make_unique<OtaModule>(); }
 std::unique_ptr<AppModule> create_probe() { return std::make_unique<ProbeModule>(); }
 std::unique_ptr<AppModule> create_pc_monitor() { return std::make_unique<PcMonitorModule>(); }
 std::unique_ptr<AppModule> create_input(Runtime& r) { return std::make_unique<InputModule>(r); }

@@ -7,6 +7,8 @@
 #include "c3/ble_transport.hpp"
 #include "c3/device_app.hpp"
 #include "c3/network.hpp"
+#include "c3/ota.hpp"
+#include "c3/ota_window.hpp"
 #include "cJSON.h"
 #include "esp_log.h"
 
@@ -123,6 +125,43 @@ const char* status(cJSON* out)
                ? nullptr
                : internal_error;
 }
+const char* ota_status(cJSON* out)
+{
+    const auto s = ota::status();
+    return cJSON_AddStringToObject(out, "state", s.state) && cJSON_AddStringToObject(out, "error", s.error) &&
+           cJSON_AddStringToObject(out, "version", s.version) && cJSON_AddStringToObject(out, "running", s.running) &&
+           cJSON_AddStringToObject(out, "slot", s.slot) && cJSON_AddStringToObject(out, "available", s.available_version) &&
+           cJSON_AddNumberToObject(out, "job", s.job) && cJSON_AddNumberToObject(out, "received", s.received) &&
+           cJSON_AddNumberToObject(out, "size", s.size) && cJSON_AddNumberToObject(out, "available_size", s.available_size) &&
+           cJSON_AddBoolToObject(out, "busy", s.busy) && cJSON_AddBoolToObject(out, "https_configured", s.https_configured)
+               ? nullptr : internal_error;
+}
+const char* ota_command(std::string_view op, cJSON* out)
+{
+    if (op == "ota.status") return ota_status(out);
+    if (op == "ota.open")
+    {
+        const auto ticket = ota_window::open();
+        const auto net = network::snapshot();
+        return cJSON_AddStringToObject(out, "code", ticket.code) &&
+               cJSON_AddStringToObject(out, "ap_ip", net.ap_ip) &&
+               cJSON_AddStringToObject(out, "sta_ip", net.sta_ip) &&
+               cJSON_AddNumberToObject(out, "expires_in", ticket.remaining_seconds) ? nullptr : internal_error;
+    }
+    if (op == "ota.close")
+    {
+        ota_window::close();
+        return nullptr;
+    }
+    if (op != "ota.check" && op != "ota.install") return "unknown_operation";
+    uint32_t job = 0;
+    const bool accepted = op == "ota.check" ? ota::check_https(job) : ota::start_https(job);
+    if (accepted) return cJSON_AddNumberToObject(out, "job", job) ? nullptr : internal_error;
+    const auto status = ota::status();
+    if (!status.https_configured) return "https_unconfigured";
+    if (status.busy) return "busy";
+    return op == "ota.install" && std::string_view(status.state) != "available" ? "no_update" : "ota_error";
+}
 class ManagementTask final : public AppTask
 {
    public:
@@ -164,6 +203,7 @@ class ManagementTask final : public AppTask
         if (!name || !byte_field(input, "v", 255, version)) return "invalid_request";
         if (version != 1) return "unsupported_version";
         const std::string_view op(name);
+        if (op.starts_with("ota.")) return ota_command(op, out);
         if (op == "settings.get") return encode_settings(out, runtime_.ui_snapshot().settings);
         if (op == "settings.set") return write_settings(input, out);
         if (op == "wifi.status") return status(out);

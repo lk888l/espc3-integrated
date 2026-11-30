@@ -1,8 +1,8 @@
 idf_component_register(SRCS "src/modules.cpp" "src/console.cpp" "src/pet_console.cpp" "src/piano_audio.cpp"
-    "src/ui_request.cpp" "src/local_api.cpp" "src/ble_management.cpp" INCLUDE_DIRS "include"
+    "src/ui_request.cpp" "src/local_api.cpp" "src/ota_http.cpp" "src/ota_window.cpp" "src/ble_management.cpp" INCLUDE_DIRS "include"
     REQUIRES app core board display network debug_probe pc_monitor nvs_flash console esp_driver_gpio
         esp_driver_ledc esp_driver_usb_serial_jtag vfs esp_system esp_timer
-    PRIV_REQUIRES esp_http_server lwip ble json)
+    PRIV_REQUIRES esp_http_server lwip ble json ota esp_hw_support)
 
 idf_build_get_property(idf_python PYTHON)
 set(web_dir "${CMAKE_CURRENT_SOURCE_DIR}/web")

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "c3/core.hpp"
+#include "c3/maintenance_window.hpp"
 #include "c3/pin_policy.hpp"
 using namespace c3;
 namespace
@@ -247,7 +248,7 @@ void exit_button_tests()
         View::home, View::home, View::home, View::home, View::home,
         View::tools, View::tools, View::tools, View::tools, View::tools,
         View::settings, View::home, View::games, View::games, View::games,
-        View::games, View::games, View::games, View::games, View::games, View::home, View::tools};
+        View::games, View::games, View::games, View::games, View::games, View::home, View::tools, View::settings};
     static_assert(parents.size() == unsigned(View::count));
     for (unsigned v = 0; v < parents.size(); ++v)
     {
@@ -398,6 +399,44 @@ void pc_monitor_ui_tests()
     model.open(View::pc_monitor);
     assert(model.pc_monitor_page() == 0);
 }
+void ota_tests()
+{
+    MaintenanceWindow window;
+    constexpr std::array<char, 7> digits{'0','1','2','3','4','5','\0'};
+    uint32_t generation = 0;
+    const auto opened = window.open(digits, 0);
+    assert(opened.ok && opened.remaining_seconds == 120);
+    for (int i = 0; i < 4; ++i) assert(!window.claim("12345", i, &generation));
+    assert(window.claim("012345", 119'999'999, &generation));
+    assert(generation == opened.generation && !window.current(119'999'999).ok);
+    assert(!window.claim("012345", 119'999'999, nullptr));
+    window.close();
+    assert(generation != window.generation());
+    window.open(digits, 0);
+    assert(!window.claim("012345", 120'000'000, nullptr));
+    window.open(digits, 0);
+    for (int i = 0; i < 5; ++i) assert(!window.claim("112345", i, nullptr));
+    assert(!window.claim("012345", 5, nullptr));
+    assert(!window.current(6).ok);
+
+    Model model;
+    model.tick(0);
+    model.tick(600);
+    model.open(View::settings);
+    // The update entry is appended so existing menu shortcuts keep their index.
+    model.handle({Key::up, Gesture::pressed, 601, 0});
+    model.handle({Key::enter, Gesture::pressed, 602, 0});
+    assert(model.view() == View::firmware_update && model.take_effects() == 0);
+    model.handle({Key::enter, Gesture::pressed, 603, 0});
+    assert(model.take_effects() == toggle_ota_window);
+    model.handle({Key::up, Gesture::pressed, 604, 0});
+    assert(model.take_effects() == check_ota);
+    model.handle({Key::down, Gesture::pressed, 605, 0});
+    model.handle({Key::down, Gesture::repeat, 700, 95});
+    assert(model.take_effects() == 0);
+    model.handle({Key::down, Gesture::long_press, 1255, 650});
+    assert(model.take_effects() == install_ota);
+}
 }  // namespace
 int main()
 {
@@ -408,6 +447,7 @@ int main()
     exit_button_tests();
     render_tests();
     pc_monitor_ui_tests();
+    ota_tests();
     static_assert(board_gpio(4) && board_gpio(6) && board_gpio(7) && board_gpio(20));
     static_assert(!board_gpio(18) && !board_gpio(19) && !board_gpio(12));
     static_assert(!board_gpio(2) && !board_gpio(8) && !board_gpio(9));

@@ -174,7 +174,8 @@ std::span<const Entry> menu(View view)
         {"Brightness", "", View::settings, Action::brightness, Icon::settings},
         {"Home Header", "", View::settings, Action::header, Icon::settings},
         {"Wi-Fi", "", View::settings, Action::wifi, Icon::network},
-        {"About", "", View::about, Action::open, Icon::settings}};
+        {"About", "", View::about, Action::open, Icon::settings},
+        {"Firmware Update", "", View::firmware_update, Action::open, Icon::network}};
     switch (view)
     {
         case View::home:
@@ -194,7 +195,8 @@ std::string_view title(View v)
     static constexpr std::string_view names[] = {
         "C3 GAMEBOX", "TOOLS",     "NETWORK", "CLOCK",     "SETTINGS", "STOPWATCH",
         "COUNTDOWN",  "INPUT LAB", "SYSTEM",  "WI-FI DAP", "ABOUT", "GAMES",
-        "DINO", "SNAKE", "AIR RAID", "TETRIS", "PONG", "PIANO", "BREAKOUT", "FLAPPY", "DESKTOP PET", "PC MONITOR"};
+        "DINO", "SNAKE", "AIR RAID", "TETRIS", "PONG", "PIANO", "BREAKOUT", "FLAPPY", "DESKTOP PET", "PC MONITOR",
+        "FIRMWARE UPDATE"};
     static_assert(std::size(names) == unsigned(View::count));
     return unsigned(v) < unsigned(View::count) ? names[unsigned(v)] : "";
 }
@@ -262,6 +264,13 @@ void Model::handle(KeyEvent event)
     if (view_ == View::pet)
     {
         pet_.handle(event);
+        return;
+    }
+    if (view_ == View::firmware_update)
+    {
+        if (event.key == Key::enter && event.gesture == Gesture::pressed) effect(toggle_ota_window);
+        if (event.key == Key::up && event.gesture == Gesture::pressed) effect(check_ota);
+        if (event.key == Key::down && event.gesture == Gesture::long_press) effect(install_ota);
         return;
     }
     if (event.key == Key::function && event.gesture == Gesture::double_click)
@@ -429,7 +438,8 @@ void Model::open(View next, bool forward)
 void Model::back()
 {
     if (view_ == View::home) return;
-    const auto destination = view_ == View::about ? about_parent_
+    const auto destination = view_ == View::firmware_update ? View::settings
+                             : view_ == View::about ? about_parent_
                              : gaming() ? View::games
                              : (view_ == View::tools || view_ == View::network ||
                                 view_ == View::clock || view_ == View::settings || view_ == View::games ||

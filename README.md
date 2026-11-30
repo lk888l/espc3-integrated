@@ -1,6 +1,6 @@
 # ESP32-C3 GameBox
 
-ESP32-C3 Super Mini / ESP-IDF 5.5.4 / C++20。SSD1306 **128×64 四线 SPI**，
+ESP32-C3 Super Mini / ESP-IDF 5.5.x（签名 OTA 实板使用 5.5.6）/ C++20。SSD1306 **128×64 四线 SPI**，
 复用 STM-GameBox 的菜单动画参数，加入 Wi-Fi 校时和外部 MCU 无线 SWD 调试。
 
 已实现：
@@ -13,8 +13,9 @@ ESP32-C3 Super Mini / ESP-IDF 5.5.4 / C++20。SSD1306 **128×64 四线 SPI**，
   长按、重复、单击、双击、独立退出键和队列统计；
 - Stopwatch、Countdown、Input Lab、System、Wi-Fi DAP、About；
 - Wi-Fi AP+STA、退避重连、USB 命令配置、SNTP 自动和手动校时；
+- Wi-Fi 固件升级支持签名镜像、A/B 双分区和首启失败回滚。掌机的 **Settings → Firmware Update** 可以打开本地上传窗口，配置发布源后还可检查和安装在线版本。[升级、签名和 USB 迁移手册](docs/ota.md)
 - 本地网页与 HTTP v1 控制接口，支持配对后切换桌宠造型、触发动作、预览 OLED、调整显示和试连 Wi-Fi。
-- 在微信小程序产品首页选择 **GameBox 掌机**，通过 OLED 六位码配对后可扫描并连接 2.4 GHz Wi-Fi、调整亮度、菜单动效和主页样式。升级步骤、配对维护和协议见[蓝牙管理说明](docs/ble-management.md)。
+- 在微信小程序产品首页选择 **GameBox 掌机**，通过 OLED 六位码配对后可扫描并连接 2.4 GHz Wi-Fi、调整亮度、菜单动效和主页样式。页面的 **Wi-Fi 固件升级** 支持内置固件和聊天中的签名文件。[蓝牙管理说明](docs/ble-management.md)
 - 无线电脑监控：wl1-studio 采集 Windows / Linux 的 CPU、RAM 与 NVIDIA GPU / 显存 / 温度，
   UDP 推送到 Tools → PC Monitor，支持数据过期提示和断网恢复；
 - Motion / Brightness / Home Header 设置，NVS 保存并合并 750 ms 内的修改；
@@ -137,7 +138,7 @@ USB 占用或未经允许的启动配置脚会触发编译错误。
 - 可选 Function 键单按清零计时器、双击打开 Clock、长按打开 Input Lab。
   Left/Right、Jump 等扩展键默认关闭，按 GPIO 预算配置。
 
-## 构建与烧录
+## 构建与固件发布
 
 当前 esp-dev 内 SDK 为 /opt/esp-idf，工程映射为 /workspace/espc3-integrated。
 脚本也兼容 /opt/esp/idf 和已有 IDF_PATH：
@@ -145,11 +146,9 @@ USB 占用或未经允许的启动配置脚会触发编译错误。
 ~~~bash
 docker exec -w /workspace/espc3-integrated esp-dev bash tools/idf.sh build
 docker exec -it -w /workspace/espc3-integrated esp-dev bash tools/idf.sh menuconfig
-docker exec -it -w /workspace/espc3-integrated esp-dev bash tools/idf.sh -p /dev/ttyACM0 flash monitor
 ~~~
 
-串口名是示例，先核对实际端口。默认 Flash 4 MiB，应用分区 3 MiB；
-烧录前确认板载容量。退出 monitor 使用 Ctrl+]。
+固件面向 4 MiB Flash。每个 OTA 槽位可容纳 1,984 KiB，预算包含签名。已有旧配置时，在新的构建目录从 `sdkconfig.defaults` 生成 OTA 配置并恢复本板引脚。编译生成待签名的应用，首次 USB 安装和后续 Wi-Fi 升级都使用签名步骤输出的 `firmware.bin`。旧 factory 设备的迁移工具会备份 Flash 并核对 NVS。退出 monitor 使用 Ctrl+]。[完整构建和迁移命令](docs/ota.md)
 
 ~~~text
 build/idf/espc3_integrated.elf

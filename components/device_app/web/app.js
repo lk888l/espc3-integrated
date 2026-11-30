@@ -172,3 +172,180 @@ async function poll() {
 request('info').then(info => { $('identity').textContent = info.id; }).catch(() => {});
 $('pairSubmit').disabled = false;
 poll();
+
+// Web Crypto digest is unavailable on a plain HTTP device address in several browsers.
+// SHA-256 identifies the transferred file. The ESP verifies its publisher's RSA signature.
+function fileSha256(bytes) {
+    const k = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    const h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+        0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+    const padded = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64);
+    const view = new DataView(padded.buffer);
+    padded.set(bytes); padded[bytes.length] = 128;
+    view.setUint32(padded.length - 4, bytes.length * 8);
+    const w = new Uint32Array(64);
+    const rot = (x, n) => (x >>> n) | (x << (32 - n));
+    for (let start = 0; start < padded.length; start += 64) {
+        for (let i = 0; i < 16; i++) w[i] = view.getUint32(start + 4 * i);
+        for (let i = 16; i < 64; i++) {
+            const x = w[i - 15], y = w[i - 2];
+            w[i] = w[i - 16] + (rot(x,7) ^ rot(x,18) ^ (x >>> 3)) +
+                w[i - 7] + (rot(y,17) ^ rot(y,19) ^ (y >>> 10));
+        }
+        let [a,b,c,d,e,f,g,t] = h;
+        for (let i = 0; i < 64; i++) {
+            const t1 = t + (rot(e,6) ^ rot(e,11) ^ rot(e,25)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+            const t2 = (rot(a,2) ^ rot(a,13) ^ rot(a,22)) + ((a & b) ^ (a & c) ^ (b & c));
+            t=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+        }
+        [a,b,c,d,e,f,g,t].forEach((x,i) => { h[i] += x; });
+    }
+    return Array.from(h, x => x.toString(16).padStart(8,'0')).join('');
+}
+let otaImage, otaTaskActive = false, otaCancelRequested = false;
+let otaDevice, otaRead;
+const otaText = text => { $('otaMessage').textContent = text; };
+const otaErrors = {invalid_code:'升级码无效或已过期，请在掌机重新打开升级窗口。',
+    open_new_window:'维护窗口已更换，请重新获取升级码。', ota_session_required:'上传会话已失效，请重新打开升级窗口。',
+    ota_busy:'掌机正在处理另一个升级任务，请等待完成。', invalid_version:'请选择比运行版本更新的固件。',
+    wrong_offset:'传输进度与掌机不一致，请重新上传。', image_metadata:'固件机型或版本与文件信息不一致。',
+    image_verification:'固件验签失败，请使用本机发布方签名的完整文件。', sha256_mismatch:'文件校验失败，请重新选择完整固件。'};
+async function otaFetch(path, method = 'GET', data, token) {
+    const headers = {};
+    if (token) headers.Authorization = 'Bearer ' + token;
+    let body;
+    if (data instanceof Uint8Array) { headers['Content-Type']='application/octet-stream'; body=data; }
+    else if (data !== undefined) { headers['Content-Type']='application/json'; body=JSON.stringify(data); }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 35000);
+    try {
+        const res = await fetch('/api/v1/ota/' + path, {method,headers,body,signal:controller.signal,cache:'no-store'});
+        const result = await res.json();
+        if (!res.ok) throw new Error(otaErrors[result.error] || result.error || String(res.status));
+        return result;
+    } finally { clearTimeout(timeout); }
+}
+function newerFirmware(candidate, running) {
+    const old = running.split('.').map(Number), next = candidate.split('.').map(Number);
+    for (let i=0; i<3; i++) if (old[i] !== next[i]) return next[i] > old[i];
+    return false;
+}
+function otaControls() {
+    const newer = otaImage && otaDevice && newerFirmware(otaImage.version, otaDevice.running);
+    $('otaStart').disabled = otaTaskActive || !newer || otaDevice.busy || !$('otaCode').validity.valid;
+    $('otaTarget').textContent = otaImage ? '待安装版本 ' + otaImage.version + ' · ' + otaImage.bytes.length +
+        ' 字节' + (otaDevice && !newer ? '；请选择比运行版本更新的固件。' : '') : '';
+}
+function otaRefresh() {
+    if (otaRead) return otaRead;
+    const stages = {checking:'正在检查版本',available:'有新版本',up_to_date:'已是最新版本',
+        downloading:'正在下载',receiving:'正在传输',verifying:'正在验签',reboot_pending:'等待重启',
+        validating:'启动自检中',confirmed:'已通过启动自检',rolled_back:'已回滚',failed:'升级失败',canceled:'已取消'};
+    otaRead = otaFetch('status').then(s => {
+        otaDevice = s;
+        const percent = s.size ? Math.min(100,Math.floor(100*s.received/s.size)) : 0;
+        $('otaRunning').textContent = '运行版本 ' + s.running + ' · ' + s.slot;
+        $('otaDeviceState').textContent = s.state === 'idle' ? '' : (stages[s.state] || s.state) +
+            (s.state === 'receiving' ? ' ' + percent + '%' : '') + (s.error ? ' · ' + s.error : '');
+        if (!otaTaskActive) {
+            $('otaProgress').hidden = !s.busy || !s.size;
+            $('otaProgress').value = percent;
+        }
+        return s;
+    }).catch(error => {
+        otaDevice = null;
+        $('otaDeviceState').textContent = '无法读取掌机状态，请检查 Wi-Fi 连接。';
+        throw error;
+    }).finally(() => { otaRead=null; otaControls(); });
+    return otaRead;
+}
+$('otaPanel').ontoggle = () => {
+    if ($('otaPanel').open) otaRefresh().catch(() => {});
+};
+$('otaCode').oninput = otaControls;
+setInterval(() => {
+    if ($('otaPanel').open && !document.hidden && !otaTaskActive) otaRefresh().catch(() => {});
+},4000);
+if (location.pathname === '/ota') {
+    document.title = 'C3 GameBox · 固件升级';
+    $('otaPanel').open = true;
+    $('pairing').hidden = true;
+    $('otaPanel').scrollIntoView();
+}
+$('otaFile').onchange = async () => {
+    const file = $('otaFile').files[0];
+    otaImage = null; $('otaStart').disabled = true; $('otaTarget').textContent = '';
+    if (!file) return;
+    try {
+        if (file.size < 288 || file.size > 0x1f0000) throw new Error('固件大小超出应用槽范围');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const field = start => String.fromCharCode(...bytes.slice(start,start+32)).split('\0')[0];
+        const version = field(48);
+        if (bytes[0] !== 0xe9 || bytes[12] !== 5 || bytes[13] !== 0 ||
+            new DataView(bytes.buffer).getUint32(32,true) !== 0xabcd5432 ||
+            field(80) !== 'espc3_integrated' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) ||
+            version.split('.').some(n => Number(n)>0xffffffff))
+            throw new Error('请选择 ESP32-C3 GameBox 的应用固件');
+        if (file !== $('otaFile').files[0]) return;
+        otaImage = {bytes,version,sha256:fileSha256(bytes)};
+        otaControls(); otaText('');
+    } catch (e) { if (file === $('otaFile').files[0]) otaText(e.message); }
+};
+$('otaCancel').onclick = () => { otaCancelRequested = true; };
+async function awaitBoot(job, version) {
+    const end = Date.now() + 90000;
+    while (Date.now() < end) {
+        await new Promise(done => setTimeout(done, 1500));
+        let s;
+        try { s = await otaRefresh(); } catch { continue; }
+        if (s.job !== job) continue;
+        if (s.state === 'confirmed' && s.running === version) return;
+        if (['rolled_back','failed','canceled'].includes(s.state))
+            throw new Error('设备报告 ' + s.state + '，当前版本 ' + s.running + ' ' + s.error);
+    }
+    throw new Error('尚未收到首启确认，请重新连接掌机 Wi-Fi 并查看设备升级结果。');
+}
+$('otaForm').onsubmit = async event => {
+    event.preventDefault();
+    if ($('otaStart').disabled || !otaImage || otaTaskActive) return;
+    const {bytes,version,sha256} = otaImage;
+    otaTaskActive = true; otaCancelRequested = false;
+    $('otaStart').disabled = $('otaFile').disabled = true; $('otaProgress').hidden = false; $('otaProgress').value = 0;
+    let session, job, finishing = false;
+    try {
+        const current = await otaRefresh();
+        if (current.busy) throw new Error('掌机正在处理另一个升级任务，请等待完成。');
+        if (!newerFirmware(version,current.running)) throw new Error('请选择比运行版本更新的固件。');
+        session = (await otaFetch('session','POST',{code:$('otaCode').value})).token;
+        $('otaCode').value = '';
+        job = (await otaFetch('begin','POST',{size:bytes.length,version,sha256},session)).job;
+        $('otaCancel').disabled = false;
+        for (let offset = 0; offset < bytes.length;) {
+            if (otaCancelRequested) throw new Error('已请求取消传输');
+            const chunk = bytes.subarray(offset,offset+16384);
+            const res = await otaFetch('chunk?job='+job+'&offset='+offset,'POST',chunk,session);
+            if (res.received !== offset+chunk.length) throw new Error('设备确认的进度有误');
+            offset = res.received; $('otaProgress').value = Math.floor(100*offset/bytes.length);
+            otaText('正在传输 ' + $('otaProgress').value + '%');
+        }
+        $('otaCancel').disabled = true; finishing = true;
+        otaText('传输完成，等待设备验签、重启和自检…');
+        try { await otaFetch('finish?job='+job,'POST',undefined,session); }
+        catch (e) { if (e.name !== 'TypeError' && e.name !== 'AbortError') throw e; }
+        await awaitBoot(job,version);
+        otaText('升级成功，掌机已确认运行 ' + version);
+    } catch (e) {
+        if (job && !finishing) await otaFetch('cancel?job='+job,'POST',undefined,session).catch(()=>{});
+        otaText(e.message);
+    } finally {
+        otaTaskActive=false; $('otaFile').disabled=false; $('otaCancel').disabled=true;
+        otaControls(); otaRefresh().catch(() => {});
+    }
+};

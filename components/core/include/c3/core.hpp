@@ -162,6 +162,7 @@ enum class View : uint8_t
     flappy,
     pet,
     pc_monitor,
+    firmware_update,
     count
 };
 enum class Icon : uint8_t
@@ -200,7 +201,10 @@ enum Effect : uint16_t
     stop_probe = 16,
     set_probe_clock = 32,
     pair_client = 64,
-    revoke_clients = 128
+    revoke_clients = 128,
+    toggle_ota_window = 256,
+    check_ota = 512,
+    install_ota = 1024
 };
 class Model
 {
@@ -284,6 +288,12 @@ struct Telemetry
     bool time_valid{}, time_synced{}, wifi_enabled = true, station_connected{}, station_configured{};
     ProvisionState provisioning = ProvisionState::idle;
     uint32_t pairing_code = 0;
+    struct FirmwareUpdate
+    {
+        char code[7]{}, state[24]{}, error[40]{}, running[32]{}, available[32]{};
+        uint32_t seconds{}, percent{};
+        bool configured{}, busy{};
+    } ota;
     int rssi = 0;
     uint32_t sync_age_s{}, free_heap{}, min_heap{}, key_events{}, key_drops{}, input_late{};
     uint32_t frames{}, skipped_frames{}, display_errors{}, frame_us{};

@@ -7,12 +7,15 @@
 #include "c3/board.hpp"
 #include "c3/device_app.hpp"
 #include "c3/network.hpp"
+#include "c3/ota.hpp"
+#include "c3/ota_window.hpp"
 #include "c3/pairing.hpp"
 #include "c3/probe.hpp"
 #include "c3/pc_monitor_service.hpp"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_console.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -51,10 +54,12 @@ int status_command(int, char**)
     const auto net = network::snapshot();
     const auto probe = dap::snapshot();
     const auto monitor = pc::snapshot();
-    std::printf("heap=%lu min=%lu wifi=%u sta=%s time=%s synced=%u\n",
+    std::printf("heap=%lu min=%lu wifi=%u sta=%s time=%s synced=%u internal_largest=%lu internal_min=%lu\n",
                 (unsigned long)esp_get_free_heap_size(),
                 (unsigned long)esp_get_minimum_free_heap_size(), net.wifi_enabled, net.sta_ip,
-                net.time, net.time_synced);
+                net.time, net.time_synced,
+                (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     std::printf("key_up_gpio=%d key_down_gpio=%d key_enter_gpio=%d key_back_gpio=%d\n",
                 CONFIG_C3_KEY_UP, CONFIG_C3_KEY_DOWN, CONFIG_C3_KEY_ENTER, CONFIG_C3_KEY_BACK);
     if (runtime)
@@ -108,6 +113,43 @@ int status_command(int, char**)
                 monitor.received ? monitor.stats.session : "none");
     return 0;
 }
+int ota_command(int argc, char** argv)
+{
+    if (argc > 2) return 1;
+    const std::string_view action(argc == 2 ? argv[1] : "status");
+    if (action == "open")
+    {
+        const auto ticket = ota_window::open();
+        const auto net = network::snapshot();
+        std::printf("OTA CODE: %s\nAP: http://%s/ota\n", ticket.code, net.ap_ip);
+        if (net.station_connected) std::printf("STA: http://%s/ota\n", net.sta_ip);
+        return 0;
+    }
+    if (action == "close")
+    {
+        ota_window::close();
+        std::puts("OTA window closed");
+        return 0;
+    }
+    if (action == "check" || action == "install")
+    {
+        uint32_t job = 0;
+        const bool ok = action == "check" ? ota::check_https(job) : ota::start_https(job);
+        if (ok) std::printf("job=%lu\n", (unsigned long)job);
+        else std::puts("Request declined. Use ota status to check configuration and job state.");
+        return ok ? 0 : 1;
+    }
+    if (action != "status") return 1;
+    const auto info = ota::status();
+    std::printf("state=%s job=%lu received=%lu size=%lu running=%s slot=%s version=%s "
+                "error=%s available=%s available_size=%lu busy=%u https_configured=%u\n",
+                info.state, (unsigned long)info.job, (unsigned long)info.received, (unsigned long)info.size,
+                info.running, info.slot, info.version, info.error, info.available_version,
+                (unsigned long)info.available_size, info.busy, info.https_configured);
+    const auto ticket = ota_window::current();
+    if (ticket.ok) std::printf("OTA CODE: %s (%lu seconds)\n", ticket.code, (unsigned long)ticket.remaining_seconds);
+    return 0;
+}
 int wifi_command(int argc, char** argv)
 {
     if (argc == 2 && !std::strcmp(argv[1], "pair"))
@@ -129,6 +171,7 @@ int wifi_command(int argc, char** argv)
     }
     if (argc == 2 && !std::strcmp(argv[1], "off"))
     {
+        ota_window::close();
         dap::enable(false);
         network::set_enabled(false);
         return 0;
@@ -304,6 +347,13 @@ class ConsoleModule final : public AppModule
                                                .help = "Read the active PIN, or forget all Bluetooth peers",
                                                .hint = "[forget]",
                                                .func = pairing_command,
+                                               .argtable = nullptr,
+                                               .func_w_context = nullptr,
+                                               .context = nullptr},
+                                              {.command = "ota",
+                                               .help = "Wi-Fi firmware update and maintenance window",
+                                               .hint = "status|open|close|check|install",
+                                               .func = ota_command,
                                                .argtable = nullptr,
                                                .func_w_context = nullptr,
                                                .context = nullptr},

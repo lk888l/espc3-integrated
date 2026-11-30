@@ -1,0 +1,8 @@
+menu "GameBox firmware updates"
+    config C3_OTA_MANIFEST_URL
+        string "HTTPS release manifest URL"
+        default ""
+        help
+            Fixed HTTPS endpoint for manual release checks. An empty URL enables
+            local signed firmware uploads only. Serve firmware on the same origin.
+endmenu

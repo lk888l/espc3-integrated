@@ -44,7 +44,7 @@ class Device:
 
     def record(self, data):
         text = data.decode("utf-8", errors="replace")
-        text = re.sub(r"((?:KEY|PAIR CODE):\s*)\S+", r"\1<redacted>", text)
+        text = re.sub(r"((?:KEY|PAIR CODE|Pairing PIN|OTA CODE):\s*)\S+", r"\1<redacted>", text)
         self.log.write(text)
         self.log.flush()
         for bad in ("Guru Meditation", "Stack canary", "assert failed", "Brownout"):

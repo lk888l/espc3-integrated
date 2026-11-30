@@ -371,6 +371,37 @@ void view(Canvas& c, const Model& m, const Telemetry& t, View v, int x, uint32_t
     header(c, x, title(v));
     switch (v)
     {
+        case View::firmware_update:
+        {
+            const auto& update = t.ota;
+            const bool can_install = std::string_view(update.state) == "available";
+            if (update.code[0])
+            {
+                std::snprintf(buffer, sizeof(buffer), "CODE %s  %lus", update.code, (unsigned long)update.seconds);
+                c.text(x + 3, 14, buffer);
+                std::snprintf(buffer, sizeof(buffer), "%s/ota", t.station_connected ? t.sta_ip : t.ap_ip);
+                c.text(x + 3, 24, buffer);
+            }
+            else
+            {
+                std::snprintf(buffer, sizeof(buffer), "RUN %.16s", update.running);
+                c.text(x + 3, 14, buffer);
+                if (update.busy)
+                    std::snprintf(buffer, sizeof(buffer), "%.13s %lu%%", update.state, (unsigned long)update.percent);
+                else if (update.error[0])
+                    std::snprintf(buffer, sizeof(buffer), "%.20s", update.error);
+                else if (can_install)
+                    std::snprintf(buffer, sizeof(buffer), "NEW %.16s", update.available);
+                else
+                    std::snprintf(buffer, sizeof(buffer), "%.20s", update.state);
+                c.text(x + 3, 24, buffer);
+            }
+            c.text(x + 3, 36, update.configured ? "UP CHECK ONLINE" : "LOCAL WI-FI UPLOAD");
+            if (can_install)
+                c.text(x + 3, 45, "HOLD DOWN TO INSTALL");
+            footer(c, x, update.code[0] ? "OK CLOSE   BACK EXIT" : "OK OPEN    BACK EXIT");
+            break;
+        }
         case View::clock:
             c.text(x + 16, 18, t.time, false, 2);
             c.text(x + 34, 37, t.date);
@@ -482,7 +513,8 @@ void view(Canvas& c, const Model& m, const Telemetry& t, View v, int x, uint32_t
             footer(c, x, "UP/DN RATE OK PAUSE");
             break;
         case View::about:
-            c.text(x + 10, 17, "C3 GAMEBOX 1.2.0");
+            std::snprintf(buffer, sizeof(buffer), "C3 GAMEBOX %.12s", t.ota.running);
+            c.text(x + 10, 17, buffer);
             c.text(x + 10, 29, "SSD1306 / 128X64");
             c.text(x + 10, 41, "ESP-IDF / C++20");
             footer(c, x, "GAMEBOX MOTION PORT");

@@ -114,6 +114,12 @@ menu "C3 GameBox"
             string "Backup SNTP server"
             default "pool.ntp.org"
     endmenu
+    config C3_OTA_TEST_FAIL_SELFTEST
+        bool "Test only: fail OTA first-boot health check"
+        default n
+        help
+            Signed test images can enable this to exercise rollback on hardware.
+            It only takes effect when the bootloader marks an image pending verification.
     menu "Scheduling"
         config C3_INPUT_PERIOD_MS
             int "Button sampling period ms"

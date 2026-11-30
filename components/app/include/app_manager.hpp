@@ -46,7 +46,7 @@ struct LifecycleResult
 class AppManager
 {
    public:
-    static constexpr size_t kMaxModules = 9;
+    static constexpr size_t kMaxModules = 10;
 
     RegistrationResult register_module(std::unique_ptr<AppModule> module);
     LifecycleResult initialize_all();

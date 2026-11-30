@@ -42,6 +42,9 @@ details{border-top:1px solid var(--line);padding:14px 0}
 summary{cursor:pointer}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:14px;margin-top:12px}
 #wifiStatus{color:var(--muted);font-size:14px}
+#otaForm{max-width:620px}
+#otaRunning,#otaDeviceState,#otaTarget{color:var(--muted)}
+#otaProgress{width:min(100%,620px);accent-color:var(--ink);margin-top:12px}
 #feedback{position:sticky;bottom:12px;background:var(--accent);color:var(--ink);border-radius:8px;padding:10px 16px;margin:12px auto;max-width:620px}
 #feedback:empty{display:none}
 @media(max-width:640px){.layout{grid-template-columns:1fr}.fields{gap:4px}.heading button{padding:6px 10px}}
@@ -79,6 +82,20 @@ summary{cursor:pointer}
       <p id="wifiStatus"></p>
     </details>
   </section>
+  <details id="otaPanel"><summary>固件升级</summary>
+    <form id="otaForm">
+      <p>在掌机设置中打开 Firmware Update 的本地升级窗口。手机或电脑需与掌机位于同一 Wi-Fi，也可直接连掌机热点。</p>
+      <p id="otaRunning"></p>
+      <p id="otaDeviceState" role="status"></p>
+      <label>签名固件 (.bin)<input id="otaFile" type="file" accept=".bin" required></label>
+      <p id="otaTarget"></p>
+      <label>设备显示的升级码<input id="otaCode" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required></label>
+      <button type="submit" id="otaStart" disabled>确认并升级</button>
+      <button type="button" id="otaCancel" disabled>取消传输</button>
+    </form>
+    <progress id="otaProgress" aria-label="升级进度" value="0" max="100" hidden></progress>
+    <p id="otaMessage" role="status" aria-live="polite"></p>
+  </details>
   <p id="feedback" role="status" aria-live="polite"></p>
 </main>
 <script src="/app.js" defer></script>

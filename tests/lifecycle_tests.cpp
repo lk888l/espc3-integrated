@@ -91,7 +91,7 @@ void test_registration_validation()
            app::RegistrationStatus::duplicate_name);
 
     constexpr std::array names{
-        "module-1", "module-2", "module-3", "module-4", "module-5", "module-6", "module-7", "module-8",
+        "module-1", "module-2", "module-3", "module-4", "module-5", "module-6", "module-7", "module-8", "module-9",
     };
     for (const char* name : names)
     {

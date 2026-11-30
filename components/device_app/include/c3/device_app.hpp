@@ -56,6 +56,14 @@ struct Runtime
     std::atomic<uint32_t> key_events{0}, key_drops{0}, input_late{0};
     std::atomic<uint8_t> stable_keys{0};
     std::atomic<uint32_t> frames{0}, skipped{0}, display_errors{0}, frame_us{0};
+    // Set by the startup supervisor. Each owner clears its bit after a healthy iteration.
+    enum : uint32_t { storage_check = 1, input_check = 2, ui_check = 4, http_check = 8 };
+    std::atomic<uint32_t> boot_checks{0};
+    void passed_boot_check(uint32_t check)
+    {
+        if (boot_checks.load(std::memory_order_relaxed) & check)
+            boot_checks.fetch_and(~check);
+    }
     void publish_ui(const UiSnapshot& next, const Frame* pet_frame)
     {
         portENTER_CRITICAL(&ui_lock_);
@@ -89,6 +97,7 @@ struct Runtime
 ApplyResult apply_ui(Runtime& runtime, UiRequest request, std::unique_ptr<PetPack> pack = {});
 std::unique_ptr<AppModule> create_storage(Runtime& runtime);
 std::unique_ptr<AppModule> create_network();
+std::unique_ptr<AppModule> create_ota();
 std::unique_ptr<AppModule> create_probe();
 std::unique_ptr<AppModule> create_pc_monitor();
 std::unique_ptr<AppModule> create_input(Runtime& runtime);
