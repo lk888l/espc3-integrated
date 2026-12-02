@@ -14,8 +14,8 @@ struct Command
     size_t length{};
 };
 constexpr size_t writer_block = 1536;
-// submit copies the command and payload before queueing. The writer may
-// complete after a caller timeout; neither side ever borrows the other's stack.
+// Copies the command and payload. A timed-out queued command is withdrawn.
+// An operation already executing returns its definitive job and result.
 bool submit(Command& command);
 bool execute(Command& command);
 bool writer_tick();

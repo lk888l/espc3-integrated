@@ -1,4 +1,5 @@
 #include "c3/ble_transport.hpp"
+#include "c3/ble_ota.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "sdkconfig.h"
 
 #if !CONFIG_BT_NIMBLE_NVS_PERSIST || !CONFIG_BT_NIMBLE_SM_SC_ONLY || CONFIG_BT_NIMBLE_SM_LEGACY || \
@@ -110,6 +112,31 @@ char device_name[20]{};
 uint16_t tx_handle = 0, connection = BLE_HS_CONN_HANDLE_NONE;
 bool subscribed = false, authenticated = false, synced = false;
 int64_t pairing_deadline = 0;
+constexpr uint8_t gatt_layout = 2;  // management service followed by BLE OTA v1
+bool announce_layout = false;
+
+bool needs_layout_notice()
+{
+    nvs_handle_t nvs;
+    if (nvs_open("c3_ble", NVS_READONLY, &nvs) != ESP_OK) return true;
+    uint8_t value = 0;
+    const auto rc = nvs_get_u8(nvs, "gatt_layout", &value);
+    nvs_close(nvs);
+    return rc != ESP_OK || value != gatt_layout;
+}
+
+void remember_layout()
+{
+    nvs_handle_t nvs;
+    auto rc = nvs_open("c3_ble", NVS_READWRITE, &nvs);
+    if (rc == ESP_OK)
+    {
+        rc = nvs_set_u8(nvs, "gatt_layout", gatt_layout);
+        if (rc == ESP_OK) rc = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    if (rc != ESP_OK) ESP_LOGW(tag, "Will repeat GATT layout announcement on next boot");
+}
 
 void invalidate_requests()
 {
@@ -193,7 +220,8 @@ int advertise()
     ble_hs_adv_fields adv{};
     adv.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
     adv.uuids128 = &service_uuid;
-    adv.num_uuids128 = adv.uuids128_is_complete = 1;
+    adv.num_uuids128 = 1;  // management UUID identifies GameBox; discover OTA after connecting
+    adv.uuids128_is_complete = 0;
     int rc = ble_gap_adv_set_fields(&adv);
     ble_hs_adv_fields scan{};
     scan.name = reinterpret_cast<const uint8_t*>(device_name);
@@ -211,6 +239,7 @@ int advertise()
 
 void disconnect_link()
 {
+    ble_ota::reset_link();
     passkey = no_passkey;
     authenticated = false;
     invalidate_requests();
@@ -220,6 +249,7 @@ void disconnect_link()
 
 int gap_event(ble_gap_event* event, void*)
 {
+    ble_ota::on_gap_event(*event);
     switch (event->type)
     {
         case BLE_GAP_EVENT_CONNECT:
@@ -364,6 +394,7 @@ void on_sync()
 {
     const int addr_rc = ble_hs_util_ensure_addr(0);
     synced = !addr_rc && !ble_hs_id_infer_auto(0, &address_type);
+    if (synced && announce_layout) ble_svc_gatt_changed(1, UINT16_MAX);
     advertised_on_start = synced && !advertise();
     if (synced) ble_npl_callout_reset(&timer, ble_npl_time_ms_to_ticks32(100));
     xSemaphoreGive(startup);
@@ -371,6 +402,7 @@ void on_sync()
 
 void on_reset(int reason)
 {
+    ble_ota::reset_link();
     synced = false;
     reset_link();
     ESP_LOGW(tag, "host reset (%d)", reason);
@@ -387,6 +419,7 @@ void host_main(void*)
 esp_err_t initialize()
 {
     if (port_initialized) return ESP_ERR_INVALID_STATE;
+    announce_layout = needs_layout_notice() || ota::pending_boot();
     request_ready = xSemaphoreCreateBinaryStatic(&request_storage);
     startup = xSemaphoreCreateBinaryStatic(&startup_storage);
     host_exited = xSemaphoreCreateBinaryStatic(&exit_storage);
@@ -414,6 +447,8 @@ esp_err_t initialize()
     if (ble_svc_gap_device_name_set(device_name) || ble_gatts_count_cfg(services) ||
         ble_gatts_add_svcs(services))
         return ESP_FAIL;
+    rc = ble_ota::register_service();
+    if (rc != ESP_OK) return rc;
     if (ble_npl_callout_init(&timer, nimble_port_get_dflt_eventq(), maintain, nullptr) != 0)
         return ESP_ERR_NO_MEM;
     timer_initialized = true;
@@ -423,6 +458,7 @@ esp_err_t initialize()
     host_started = true;
     if (xSemaphoreTake(startup, pdMS_TO_TICKS(5000)) != pdTRUE) return ESP_ERR_TIMEOUT;
     if (!advertised_on_start) return ESP_FAIL;
+    if (announce_layout) remember_layout();
     ESP_LOGI(tag, "advertising %s", device_name);
     return ESP_OK;
 }
@@ -447,6 +483,7 @@ bool deinitialize()
         ble_npl_callout_deinit(&timer);
         timer_initialized = false;
     }
+    ble_ota::shutdown();
     if (port_initialized && nimble_port_deinit() != ESP_OK) return false;
     port_initialized = false;
     reset_link();

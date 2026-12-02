@@ -1,7 +1,7 @@
 {
     "idf.currentSetup": "D:/rj/Espressif/v532/frameworks/esp-idf-v5.3.2",
     "idf.flashType": "JTAG",
-    "idf.port": "/dev/ttyACM0",
+    "idf.port": "COM14",
     "idf.openOcdConfigs": [
         "board/esp32c3-builtin.cfg"
     ],

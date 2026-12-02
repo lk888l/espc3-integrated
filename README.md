@@ -14,6 +14,7 @@ ESP32-C3 Super Mini / ESP-IDF 5.5.x（签名 OTA 实板使用 5.5.6）/ C++20。
 - Stopwatch、Countdown、Input Lab、System、Wi-Fi DAP、About；
 - Wi-Fi AP+STA、退避重连、USB 命令配置、SNTP 自动和手动校时；
 - Wi-Fi 固件升级支持签名镜像、A/B 双分区和首启失败回滚。掌机的 **Settings → Firmware Update** 可以打开本地上传窗口，配置发布源后还可检查和安装在线版本。[升级、签名和 USB 迁移手册](docs/ota.md)
+- **蓝牙固件升级**：在 cf-gui 的 **ESP32-C3 工作台 → 固件升级 → 蓝牙** 中选择掌机和签名固件。Wi-Fi 关闭时也能升级。其他 ESP-IDF 工程可复用相同的 GATT 服务和签名写入后端。[协议、移植与独立示例](docs/ble-ota.md)
 - 本地网页与 HTTP v1 控制接口，支持配对后切换桌宠造型、触发动作、预览 OLED、调整显示和试连 Wi-Fi。
 - 在微信小程序产品首页选择 **GameBox 掌机**，通过 OLED 六位码配对后可扫描并连接 2.4 GHz Wi-Fi、调整亮度、菜单动效和主页样式。页面的 **Wi-Fi 固件升级** 支持内置固件和聊天中的签名文件。[蓝牙管理说明](docs/ble-management.md)
 - 无线电脑监控：wl1-studio 采集 Windows / Linux 的 CPU、RAM 与 NVIDIA GPU / 显存 / 温度，

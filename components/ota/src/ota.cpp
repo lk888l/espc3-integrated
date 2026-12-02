@@ -1,31 +1,18 @@
-#include "internal.hpp"
+#include "c3/ota_release_source.hpp"
+#include "ota_platform.hpp"
 #include "writer.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include "esp_app_desc.h"
-#include "esp_app_format.h"
-#include "esp_image_format.h"
-#include "esp_log.h"
-#include "esp_ota_ops.h"
-#include "esp_random.h"
-#include "esp_system.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
-#include "mbedtls/sha256.h"
-#include "nvs.h"
 
-#if !CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT || !CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME || !CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
-#error "OTA requires RSA-signed updates and application rollback. Regenerate sdkconfig from this project's sdkconfig.defaults."
+#if !CONFIG_SECURE_SIGNED_ON_UPDATE || !CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME || !CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#error "OTA requires ESP-IDF signature verification on update, RSA-signed images, and application rollback."
 #endif
 
 namespace c3::ota
 {
 namespace
 {
-constexpr char product[] = "espc3_integrated";
 constexpr int64_t idle_us = 120000000;
 Status info;
 Status published;
@@ -37,6 +24,7 @@ void publish()
     portEXIT_CRITICAL(&snapshot_lock);
 }
 detail::Release available;
+detail::ReleaseSource provider{};
 SemaphoreHandle_t mutex()
 {
     static StaticSemaphore_t storage;
@@ -180,11 +168,16 @@ bool image_matches()
         ((metadata.image_len + sector - 1) / sector + 1) * sector != info.size) return false;
     return esp_ota_get_partition_description(target, &desc) == ESP_OK &&
            valid_field(desc.project_name) && valid_field(desc.version) &&
-           std::strcmp(desc.project_name, product) == 0 && std::strcmp(desc.version, info.version) == 0;
+           std::strcmp(desc.project_name, esp_app_get_description()->project_name) == 0 &&
+           std::strcmp(desc.version, info.version) == 0;
 }
 }
 
 bool initialize()
+{
+    return detail::initialize_with_source({});
+}
+bool detail::initialize_with_source(ReleaseSource source)
 {
     Lock lock;
     if (ready) return true;
@@ -192,10 +185,15 @@ bool initialize()
     available = {};
     target = nullptr;
     const auto* running = esp_ota_get_running_partition();
-    if (!running) return false;
+    const auto* descriptor = esp_app_get_description();
+    if (!running || !descriptor || !descriptor->project_name[0] ||
+        !std::memchr(descriptor->project_name, 0, sizeof(descriptor->project_name)) ||
+        !std::memchr(descriptor->version, 0, sizeof(descriptor->version)))
+        return false;
     copy(info.slot, running->label);
-    copy(info.running, esp_app_get_description()->version);
-    info.https_configured = CONFIG_C3_OTA_MANIFEST_URL[0] != 0;
+    copy(info.running, descriptor->version);
+    provider = source;
+    info.https_configured = provider.active && provider.launch;
     nvs_handle_t nvs;
     if (nvs_open("c3_ota", NVS_READWRITE, &nvs) != ESP_OK) return false;
     Record rec{};
@@ -333,21 +331,22 @@ static bool cancel_writer(uint32_t job)
 bool check_https(uint32_t& job)
 {
     Lock lock;
-    if (!ready || info.busy || detail::https_active() || !info.https_configured || pending_boot()) return false;
+    if (!ready || info.busy || !info.https_configured || provider.active() || pending_boot()) return false;
     info.job = job = next_job();
     info.size = info.received = info.available_size = 0;
     info.available_version[0] = info.version[0] = 0;
     available = {};
     set("checking", true);
-    return detail::launch_https(job, nullptr) || fail("https_worker");
+    return provider.launch(job, nullptr) || fail("https_worker");
 }
 bool start_https(uint32_t& job)
 {
     Lock lock;
-    if (!ready || info.busy || detail::https_active() || !state("available") || !available.size || pending_boot()) return false;
+    if (!ready || info.busy || !info.https_configured || provider.active() || !state("available") ||
+        !available.size || pending_boot()) return false;
     info.job = job = next_job();
     set("downloading", true);
-    return detail::launch_https(job, &available) || fail("https_worker");
+    return provider.launch(job, &available) || fail("https_worker");
 }
 bool begin(Source source, uint32_t size, const char* sha256, const char* version, uint32_t& job)
 {

@@ -9,6 +9,7 @@
 #include "c3/device_app.hpp"
 #include "c3/network.hpp"
 #include "c3/ota.hpp"
+#include "c3/ota_https.hpp"
 #include "c3/ota_window.hpp"
 #include "c3/pairing.hpp"
 #include "c3/oled.hpp"
@@ -218,7 +219,7 @@ class OtaModule final : public AppModule
     std::string_view name() const override { return "ota"; }
 
    private:
-    bool on_initialize() override { return ota::initialize(); }
+    bool on_initialize() override { return ota::initialize_with_https(); }
     bool on_deinitialize() override
     {
         ota_window::close();

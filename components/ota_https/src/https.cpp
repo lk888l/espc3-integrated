@@ -1,4 +1,5 @@
-#include "internal.hpp"
+#include "c3/ota_https.hpp"
+#include "c3/ota_release_source.hpp"
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -169,3 +170,12 @@ bool launch_https(uint32_t job, const Release* release)
 }
 bool https_active() { return active.load(); }
 } // namespace c3::ota::detail
+
+namespace c3::ota
+{
+bool initialize_with_https()
+{
+    if (!CONFIG_C3_OTA_MANIFEST_URL[0]) return initialize();
+    return detail::initialize_with_source({detail::https_active, detail::launch_https});
+}
+}

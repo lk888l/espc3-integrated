@@ -20,6 +20,8 @@ struct Request
     SemaphoreHandle_t done;
     std::unique_ptr<uint8_t[]> payload;
     std::atomic<unsigned> references{2};
+    // Either the writer claims the operation or the caller withdraws it while queued.
+    std::atomic<bool> claimed{};
     bool result{};
     void release() { if (references.fetch_sub(1) == 1) delete this; }
 };
@@ -45,7 +47,7 @@ void writer(void*)
         Request* req = nullptr;
         if (xQueueReceive(queue(), &req, pdMS_TO_TICKS(200)) == pdTRUE)
         {
-            req->result = execute(req->cmd);
+            if (!req->claimed.exchange(true)) req->result = execute(req->cmd);
             xSemaphoreGive(req->done);
             req->release();
         }
@@ -81,12 +83,15 @@ bool submit(Command& command)
     xSemaphoreGive(lifecycle());
     if (!queued) return false;
     owner.release();
-    bool result = false;
-    if (xSemaphoreTake(req->done, pdMS_TO_TICKS(25000)) == pdTRUE)
+    bool completed = xSemaphoreTake(req->done, pdMS_TO_TICKS(25000)) == pdTRUE;
+    if (!completed && req->claimed.exchange(true))
     {
-        command.job = req->cmd.job;
-        result = req->result;
+        // Once flash processing starts, its definitive outcome belongs to this caller.
+        // Returning early could strand an active job or falsely report a failed commit.
+        completed = xSemaphoreTake(req->done, portMAX_DELAY) == pdTRUE;
     }
+    if (completed) command.job = req->cmd.job;
+    const bool result = completed && req->result;
     req->release();
     return result;
 }
